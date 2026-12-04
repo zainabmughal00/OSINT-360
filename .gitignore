@@ -1,0 +1,6 @@
+venv/
+__pycache__/
+*.pyc
+*.db
+.env
+sample_data_hashes.txt
