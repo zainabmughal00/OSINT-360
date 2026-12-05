@@ -5,3 +5,13 @@ backgroundColor = "#010604"
 secondaryBackgroundColor = "#04140c"
 textColor = "#c8ffe0"
 font = "monospace"
+
+[browser]
+gatherUsageStats = false      # don't send usage data to Streamlit
+
+[server]
+enableXsrfProtection = true   # blocks fake form submissions from other websites
+enableCORS = true
+
+[client]
+showErrorDetails = false     # don't show code / file paths to the user if something crashes

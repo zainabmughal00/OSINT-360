@@ -3,7 +3,7 @@ from math import pi, cos, sin
 from datetime import datetime, timezone, timedelta
 import streamlit as st
 import pandas as pd
-from backend import assess_risk, check_username
+from backend import assess_risk, check_username, FAST_SITES, valid_username, valid_email
 from database import init_db, save_assessment, load_history
 
 st.set_page_config(page_title="OSINT 360", page_icon="🛡", layout="wide")
@@ -63,6 +63,8 @@ input, button, textarea, label {font-family:'Share Tech Mono',Consolas,monospace
 .glow {text-shadow:0 0 10px currentColor;}
 .badge {padding:2px 9px; border:1px solid; font-size:11px; letter-spacing:1px; text-transform:uppercase; white-space:nowrap;}
 .muted {color:#3fae7c; font-size:12px;}
+a.plink {color:#00e5ff; font-size:12px; text-decoration:none; border-bottom:1px dashed #00e5ff;}
+a.plink:hover {color:#00ff9c; border-bottom-color:#00ff9c;}
 .dot {display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:8px; animation:blink 1.4s steps(1) infinite;}
 .meter {height:10px; margin-top:6px; background:rgba(0,255,156,.08); border:1px solid rgba(0,255,156,.2);}
 .meter div {height:100%; background:linear-gradient(90deg,#00ff9c,#ffb000,#ff2e63); box-shadow:0 0 12px rgba(255,46,99,.5);}
@@ -126,6 +128,12 @@ def tile(label, value, color):
 def safe(text):                     # escape anything the user typed before showing it
     return html.escape(str(text or ""))
 
+def link(url):                      # clickable link, but only for real web addresses
+    if str(url).startswith(("http://", "https://")):
+        return (f"<a class='plink' href='{safe(url)}' target='_blank' rel='noopener noreferrer'>"
+                f"{safe(url)} ↗</a>")
+    return f"<span class='muted'>{safe(url)}</span>"
+
 def ago(ts):
     try:
         t = datetime.strptime(ts, "%Y-%m-%d %H:%M:%S")
@@ -158,7 +166,7 @@ LEAKS = ["Adobe", "LinkedIn", "Canva", "Dropbox", "MyFitnessPal", "Zynga"]
 def sample_scan(username, email):
     rng = random.Random(username.lower())        # same username -> same sample result
     sites = rng.sample(SITES, rng.randint(1, 7))
-    osint = [{"site": s, "url": f"{s.lower()}.com/{username}", "found": True} for s in sites]
+    osint = [{"site": s, "url": f"https://{s.lower()}.com/{username}", "found": True} for s in sites]
     names = rng.sample(LEAKS, rng.randint(0, 4)) if email else []
     breach = {"breached": bool(names), "breach_count": len(names), "names": names}
     password = {"cracked": rng.random() < 0.6, "time_seconds": round(rng.uniform(0.5, 40), 1)}
@@ -300,8 +308,8 @@ def console(rows):
     for r in rows[:9]:
         col = LEVEL_COLOR.get(r[3], C)
         lines += (f"<div><span class='muted'>[{(r[5] or '')[5:16]}]</span> <span style='color:{C}'>SCAN</span> "
-                  f"user=<b>{safe(r[1])}</b> profiles={r[6] or 0} leaks={r[7] or 0} "
-                  f"pwd={'WEAK' if r[8] else 'OK'} <span style='color:{col}'>» RISK {r[3].upper()} ({r[4]})</span></div>")
+                  f"user=<b>{safe(r[1])}</b> profiles={safe(r[6] or 0)} leaks={safe(r[7] or 0)} "
+                  f"pwd={'WEAK' if r[8] else 'OK'} <span style='color:{col}'>» RISK {safe(r[3]).upper()} ({safe(r[4])})</span></div>")
     return f"<div class='console'>{lines}<div>root@osint360:~&#36; <span class='cursor'></span></div></div>"
 
 def gauge(score, color):
@@ -337,18 +345,30 @@ with tab_scan:
     username = c1.text_input("USERNAME", placeholder="e.g. demo_user")
     email = c2.text_input("EMAIL (optional)", placeholder="e.g. demo@example.com")
     c3.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
-    run = c3.button("▶ EXECUTE SCAN", use_container_width=True)
+    run = c3.button("▶ EXECUTE SCAN", width="stretch")
+    scan_type = st.radio("scan type", ["⚡ FAST SCAN (25 popular sites, ~20 sec)",
+                                       "🛰 DEEP SCAN (400+ sites, 1-3 min)"],
+                         horizontal=True, label_visibility="collapsed")
+    fast = scan_type.startswith("⚡")
 
-    # input validation: only normal usernames (blocks things like "--help" reaching the tool)
-    if run and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}", username.strip()):
+    # input validation: only normal usernames and real-looking emails reach the tools
+    username, email = username.strip(), email.strip()
+    if run and not valid_username(username):
         st.error("Username must be 1-40 characters: letters, numbers, dot, underscore or dash (cannot start with a symbol).")
+    elif run and email and not valid_email(email):
+        st.error("Please enter a valid email (like name@example.com), or leave it empty.")
     elif run:
         with st.status("Running OSINT 360 modules...", expanded=True) as s:
-            st.write("› Enumerating public profiles (Sherlock)... this takes 1-3 minutes")
-            osint, breach, password = sample_scan(username.strip(), email.strip())
+            st.write("› Enumerating public profiles (Sherlock)... "
+                     + ("fast scan, about 20 seconds" if fast else "deep scan, 1-3 minutes"))
+            osint, breach, password = sample_scan(username, email)
             sherlock_live = tools[0][1]                    # True if Sherlock is installed
-            if sherlock_live:
-                osint = check_username(username.strip())   # REAL Sherlock results
+            if sherlock_live:                              # REAL Sherlock results
+                try:
+                    osint = check_username(username, FAST_SITES if fast else None)
+                except Exception:                          # never show a crash / code details to the user
+                    osint = []
+                    st.write("› Username tool error, no profiles returned")
             st.write(f"› {len(osint)} possible profiles found")
             st.write("› Querying breach database (HIBP)...")
             time.sleep(0.4)
@@ -358,7 +378,7 @@ with tab_scan:
             s.update(label="Scan complete", state="complete", expanded=False)
 
         risk = assess_risk(osint, breach, password)
-        save_assessment(username.strip(), email.strip(), risk["level"], risk["score"],
+        save_assessment(username, email, risk["level"], risk["score"],
                         len(osint), breach["breach_count"], password["cracked"],
                         ",".join(p["site"] for p in osint))
         col = LEVEL_COLOR[risk["level"]]
@@ -382,7 +402,7 @@ with tab_scan:
                       or "<div class='row'>✔ No major risks found</div>"
             show(panel("Findings", reasons, "min-height:330px", right=f"SCORE {risk['score']}/6"))
         profiles = "".join(f"<div class='row' style='border-left-color:{C}'><span>⌖ {safe(p['site'])}</span>"
-                           f"<span class='muted'>{safe(p['url'])}</span></div>" for p in osint) \
+                           f"{link(p['url'])}</div>" for p in osint) \
                    or "<div class='row'>✔ No public profiles found</div>"
         leaks = "".join(f"<div class='row' style='border-left-color:{R}'>☠ {safe(n)}</div>" for n in breach["names"]) \
                 or "<div class='row'>✔ No known leaks</div>"
@@ -427,7 +447,7 @@ with tab_dash:
             col = LEVEL_COLOR.get(r[3], C)
             alerts += (f"<div class='row' style='border-left-color:{col}'>"
                        f"<div><div style='color:#e8fff3'>⚠ {safe(r[1])}</div>"
-                       f"<div class='muted'>{safe(r[2]) or 'no email'} · {ago(r[5])}</div></div>{badge(r[3], col)}</div>")
+                       f"<div class='muted'>{safe(r[2]) or 'no email'} · {ago(r[5])}</div></div>{badge(safe(r[3]), col)}</div>")
         show(panel("Recent Alerts", alerts or "<div class='muted'>No scans yet.</div>", "min-height:400px"))
     with e:
         last = rows[0] if rows else None
@@ -462,7 +482,7 @@ with tab_hist:
         pick = st.radio("filter", ["ALL", "High", "Moderate", "Low"], horizontal=True, label_visibility="collapsed")
         if pick != "ALL":
             df = df[df["RISK"] == pick]
-        st.dataframe(df, use_container_width=True, hide_index=True)
+        st.dataframe(df, width="stretch", hide_index=True)
     else:
         st.info("No scans yet. Run one from the NEW SCAN tab.")
 
